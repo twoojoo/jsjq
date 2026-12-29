@@ -1,72 +1,104 @@
-# jsjq - jq with ECMAScript syntax 
+# jsjq - jq with JavaScript syntax
 
-[![npm version](https://img.shields.io/npm/v/jsjq.svg)](https://www.npmjs.com/package/jsjq)
 [![Test Status](https://github.com/twoojoo/jsjq/actions/workflows/test.yml/badge.svg)](https://github.com/twoojoo/jsjq/actions)
 [![Release Status](https://github.com/twoojoo/jsjq/actions/workflows/release.yml/badge.svg)](https://github.com/twoojoo/jsjq/actions)
 
-> it uses **eval()** to run your code, be warned (code is checked and run using [safe-eval](https://www.npmjs.com/package/safe-eval))
+The command line interface of [jq](https://jqlang.org), with JavaScript
+expressions as filters. It is a single binary written in Go; filters run in
+[goja](https://github.com/dop251/goja), an embedded JavaScript engine, with no
+access to files, network or processes (they can read environment variables, as
+in jq).
 
-Usage with npx:
 ```bash
-npx jsjq '.data.map(x => x*2)' '{"data": [1, 2, 3]}'
-# output: [2, 4, 6]
+$ echo '{"data": [1, 2, 3]}' | jsjq -c '.data.map(x => x * 2)'
+[2,4,6]
 ```
 
-Normal usage:
+## Install
+
+Download a binary from the [releases](https://github.com/twoojoo/jsjq/releases), or:
+
 ```bash
-npm i -g jsjq 
-
-# from JSON string
-jsjq '.data.map(x => x*2)' '{"data": [1, 2, 3]}'
-
-# from JSON file
-jsjq '.data.map(x => x*2)' example.json
+go install github.com/twoojoo/jsjq@latest
 ```
 
-Pipe usage:
+## Usage
+
 ```bash
-echo '{"data": [1, 2, 3]}' | jsjq '.data.map(x => x*2)' 
+jsjq [options] <filter> [file...]
+
+jsjq '.data' a.json b.json          # files
+curl -s https://… | jsjq '.data'    # standard input (also "-")
+jsjq '.data' '{"data": [1, 2, 3]}'  # JSON text, if no such file exists (jsjq only)
 ```
 
-Custom object methods (may be overridden by properties with the same name):
+The input can be any sequence of JSON values, one per line or not. The filter
+runs once for each of them.
+
+## Filters
+
+A filter is a JavaScript expression in which a **leading dot refers to the
+input**. The input is also available as `$`.
+
+| jq | jsjq |
+| --- | --- |
+| `.`, `.a.b`, `.[0]`, `."a b"` | the same |
+| `{x: .a, y: [.b, .c]}` | the same |
+| `.a?.b` | the same: `null` if `.a` is missing |
+| `.a \| length` | `.a.length` |
+| `.a \| map(. * 2)` | `.a.map(x => x * 2)` |
+| `map(select(.n > 1))` | `.filter(x => x.n > 1)` |
+| `.a[]` | `.a.values()` |
+| `keys_unsorted` | `.listKeys()` |
+| `[inputs]` | `[...inputs()]` |
+
+- A missing value (`undefined`) is output as `null`.
+- An iterator or generator outputs each of its items; `empty` outputs nothing:
+  `. > 1 ? . : empty`.
+- Inside a callback a leading dot is still the *whole* input:
+  `.items.map(i => i.price * .rate)`.
+
+Extra methods (input properties with the same name take precedence):
+
+- objects and arrays: `.listKeys()`, `.listValues()`, `.listEntries()`, `.stringify()`
+- arrays: `.compact()` removes duplicates
+
+Extra functions and variables: `input()`, `inputs()`, `input_filename()`,
+`debug(value)`, `error(value)`, `halt()`, `halt_error(value, code)`, `empty`,
+`env` / `$ENV`, `$ARGS`, and `$name` for each named argument.
+
+## Options
+
+All jq 1.7 options work the same way, except `-L` (there are no modules). See
+`jsjq --help` for the list. jsjq adds:
+
+- `-t`, `--type`: output the type of each result instead of its value
+- `-i`, `--interactive`: explore each result with menus, then output the chosen value
+
+As in jq, short options can be combined (`-nr`), options can follow operands,
+and `--` ends them. `NO_COLOR` and `JQ_COLORS` are honored.
+
+Exit codes are jq's: `0` success, `1` / `4` last output falsy / no output (with
+`-e`), `2` usage or file error, `3` invalid filter, `5` filter or input error.
+
+## Differences from jq due to JavaScript
+
+- Numbers are doubles: integers beyond 2^53 lose precision, even with `.`.
+- Integer-like object keys (`"10"`) come first, in ascending order.
+- Reading a member of `null` is an error; use `?.`.
+
+Input files are also read separately: jq joins the end of one with the start of
+the next.
+
+## Migrating from the Node.js version (0.0.x)
+
+- Not published on npm anymore.
+- A filter starting with `[` is now an array, as in jq: write `.[0]`, not `[0]`.
+- Missing values output `null` instead of nothing.
+- `-r` is back.
+
+## Development
+
 ```bash
-jsjq '.data.listKeys()' '{ "data": {"a": 1, "b": 2, "c": 3} }'
-# output: [ 'a', 'b', 'c' ]
-
-jsjq '.data.listValues()' '{ "data": {"a": 1, "b": 2, "c": 3} }'
-# output: [ 1, 2, 3 ]
-
-jsjq '.data.listEntries()' '{ "data": {"a": 1, "b": 2, "c": 3} }'
-# output: [ [ 'a', 1 ], [ 'b', 2 ], [ 'c', 3 ] ]
-
-jsjq '.data.stringify()' '{ "data": {"a": 1, "b": 2, "c": 3} }'
-# output: '{"a":1,"b":2,"c":3}'
-
-# override:
-jsjq '.data.stringify()' '{ "stringify": 123 }'
-# will throw an error
-```
-
-Custom array methods:
-```bash
-jsjq '.data.compact()' '{ "data": [1, 2, 2, 3] }'
-# output: [ 1, 2, 3 ]
-
-jsjq '.data.stringify()' '{ "data": [1, 2, 2, 3] }'
-# output '[1,2,2,3]'
-```
-
-Options:
-
-- **-c, --compact-output**         compact instead of pretty-printed output;
-- **-r, --raw-output**             output strings without escapes and quotes;
-- **-i, --interactive** 		   run jsjq in interactive mode (experimental)
-- **-t, --type**			       print the type of the value instead of the value itself;
-- **-v, --version** 		       show the version;
-- **-h, --help**	               show the help;
-
-Code check:
-```bash
-jsjq '.data; process.exit(1)' '{}'
-# will throw an error
+go test ./...   # also compares with jq, if version 1.7 is installed
 ```
